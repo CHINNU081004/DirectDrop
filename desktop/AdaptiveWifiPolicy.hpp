@@ -12,8 +12,7 @@ namespace directdrop {
 enum class BandMode {
     AutoRecommended = 0,
     Band24GHz = 1,
-    Band5GHz = 2,
-    Band6GHz = 3
+    Band5GHz = 2
 };
 
 enum class CapabilityState {
@@ -25,7 +24,7 @@ enum class CapabilityState {
 
 enum class TransportKind {
     WifiDirectP2p,
-    RouterLan
+    Lan
 };
 
 enum class ReachabilityState {
@@ -38,21 +37,19 @@ enum class ReachabilityState {
 struct WifiBandCapabilities {
     CapabilityState band24 = CapabilityState::Unknown;
     CapabilityState band5 = CapabilityState::Unknown;
-    CapabilityState band6 = CapabilityState::Unknown;
 };
 
 struct WifiDirectCapabilities {
     CapabilityState available = CapabilityState::Unknown;
     CapabilityState band24 = CapabilityState::Unknown;
     CapabilityState band5 = CapabilityState::Unknown;
-    CapabilityState band6 = CapabilityState::Unsupported; // NM wifi-p2p does not expose 6 GHz P2P forcing
     bool bandControlExposed = false;
 };
 
-struct RouterLanCapabilities {
+struct LanCapabilities {
     CapabilityState available = CapabilityState::Unknown;
     int activeFrequencyMhz = 0;
-    double linkRateMbps = 0.0; // >0 only when reported by driver/iw
+    double linkRateMbps = 0.0;
     QString activeInterface;
     QStringList lanAddresses;
 };
@@ -64,13 +61,11 @@ struct AdapterCapabilities {
     QString cpuArch;
     WifiBandCapabilities wifi;
     WifiDirectCapabilities wifiDirect;
-    RouterLanCapabilities routerLan;
+    LanCapabilities lan;
     QString summary;
 
-    // Compatibility accessors kept for existing callers/tests
     bool supports24GHz() const { return wifi.band24 == CapabilityState::Supported; }
     bool supports5GHz() const { return wifi.band5 == CapabilityState::Supported; }
-    bool supports6GHz() const { return wifi.band6 == CapabilityState::Supported; }
     bool supportsP2p() const { return wifiDirect.available == CapabilityState::Supported; }
 };
 
@@ -79,7 +74,7 @@ struct PeerCapabilities {
     bool known = false;
     WifiBandCapabilities wifi;
     CapabilityState wifiDirectAvailable = CapabilityState::Unknown;
-    CapabilityState routerLanAvailable = CapabilityState::Unknown;
+    CapabilityState lanAvailable = CapabilityState::Unknown;
     int activeFrequencyMhz = 0;
 };
 
@@ -90,7 +85,7 @@ struct ComparisonRow {
 };
 
 struct TransferCompatibilityReport {
-    TransportKind recommendedTransport = TransportKind::RouterLan;
+    TransportKind recommendedTransport = TransportKind::Lan;
     BandMode recommendedBand = BandMode::AutoRecommended;
     QString recommendationHeadline;
     QString recommendationReason;
@@ -117,7 +112,6 @@ public:
             case BandMode::AutoRecommended: return QStringLiteral("Auto");
             case BandMode::Band24GHz: return QStringLiteral("2.4 GHz");
             case BandMode::Band5GHz: return QStringLiteral("5 GHz");
-            case BandMode::Band6GHz: return QStringLiteral("6 GHz");
         }
         return QStringLiteral("Auto");
     }
@@ -125,7 +119,6 @@ public:
     static QString activeBandFromMhz(int mhz) {
         if (mhz >= 2400 && mhz <= 2500) return QStringLiteral("2.4 GHz (%1 MHz)").arg(mhz);
         if (mhz >= 5150 && mhz <= 5900) return QStringLiteral("5 GHz (%1 MHz)").arg(mhz);
-        if (mhz >= 5925 && mhz <= 7125) return QStringLiteral("6 GHz (%1 MHz)").arg(mhz);
         return QStringLiteral("Unknown / not reported");
     }
 
@@ -139,42 +132,37 @@ public:
         if (cap.iwAvailable) {
             static const QRegularExpression freqRe(QStringLiteral(R"(\b(\d{4})(?:\.\d+)?\s*MHz\b)"));
             auto it = freqRe.globalMatch(iwListOut);
-            bool seen24 = false, seen5 = false, seen6 = false;
+            bool seen24 = false, seen5 = false;
             while (it.hasNext()) {
                 int mhz = it.next().captured(1).toInt();
                 if (mhz >= 2400 && mhz <= 2500) seen24 = true;
                 else if (mhz >= 5150 && mhz <= 5900) seen5 = true;
-                else if (mhz >= 5925 && mhz <= 7125) seen6 = true;
             }
             cap.wifi.band24 = seen24 ? CapabilityState::Supported : CapabilityState::Unsupported;
             cap.wifi.band5 = seen5 ? CapabilityState::Supported : CapabilityState::Unsupported;
-            cap.wifi.band6 = seen6 ? CapabilityState::Supported : CapabilityState::Unsupported;
 
             bool p2p = iwListOut.contains(QStringLiteral("P2P-client")) &&
                        iwListOut.contains(QStringLiteral("P2P-GO"));
             cap.wifiDirect.available = p2p ? CapabilityState::Supported : CapabilityState::Unsupported;
             cap.wifiDirect.band24 = p2p ? cap.wifi.band24 : CapabilityState::Unsupported;
             cap.wifiDirect.band5 = p2p ? cap.wifi.band5 : CapabilityState::Unsupported;
-            cap.wifiDirect.band6 = CapabilityState::Unsupported; // NM wifi-p2p delegates channel to wpa_supplicant
             cap.wifiDirect.bandControlExposed = false;
         } else {
-            // Missing `iw` must report Unknown rather than Unsupported
             cap.wifi.band24 = CapabilityState::Unknown;
             cap.wifi.band5 = CapabilityState::Unknown;
-            cap.wifi.band6 = CapabilityState::Unknown;
             cap.wifiDirect.available = CapabilityState::Unknown;
         }
 
         static const QRegularExpression linkFreqRe(QStringLiteral(R"(freq:\s*(\d{4}))"));
         auto lm = linkFreqRe.match(iwLinkOut);
-        if (lm.hasMatch()) cap.routerLan.activeFrequencyMhz = lm.captured(1).toInt();
+        if (lm.hasMatch()) cap.lan.activeFrequencyMhz = lm.captured(1).toInt();
 
         static const QRegularExpression rateRe(QStringLiteral(R"(tx bitrate:\s*([0-9]+(?:\.[0-9]+)?)\s*MBit/s)"));
         auto rm = rateRe.match(iwLinkOut);
-        if (rm.hasMatch()) cap.routerLan.linkRateMbps = rm.captured(1).toDouble();
+        if (rm.hasMatch()) cap.lan.linkRateMbps = rm.captured(1).toDouble();
 
-        cap.summary = QStringLiteral("Wi-Fi HW [2.4G=%1, 5G=%2, 6G=%3] • P2P=%4 • Arch=%5")
-            .arg(stateText(cap.wifi.band24), stateText(cap.wifi.band5), stateText(cap.wifi.band6),
+        cap.summary = QStringLiteral("Wi-Fi HW [2.4G=%1, 5G=%2] • P2P=%3 • Arch=%4")
+            .arg(stateText(cap.wifi.band24), stateText(cap.wifi.band5),
                  stateText(cap.wifiDirect.available), cap.cpuArch);
         return cap;
     }
@@ -211,22 +199,22 @@ public:
         }
 
         AdapterCapabilities cap = parseIwOutput(iwOut, linkOut, iwOk);
-        cap.routerLan.activeInterface = activeIface;
-        cap.routerLan.lanAddresses = lanIps;
-        cap.routerLan.available = lanIps.isEmpty() ? CapabilityState::Unsupported : CapabilityState::Supported;
+        cap.lan.activeInterface = activeIface;
+        cap.lan.lanAddresses = lanIps;
+        cap.lan.available = lanIps.isEmpty() ? CapabilityState::Unsupported : CapabilityState::Supported;
         return cap;
     }
 
     static QString estimatePerformance(const AdapterCapabilities& local, TransportKind transport) {
-        if (transport == TransportKind::RouterLan && local.routerLan.linkRateMbps > 0.0) {
-            double lowMBs = qMax(1.0, (local.routerLan.linkRateMbps * 0.40) / 8.0);
-            double highMBs = qMax(lowMBs, (local.routerLan.linkRateMbps * 0.65) / 8.0);
-            return QStringLiteral("Link rate: %1 Mbps • Estimated TCP range: ~%2–%3 MB/s (depends on router, signal, & storage)")
-                .arg(local.routerLan.linkRateMbps, 0, 'f', 0)
+        if (transport == TransportKind::Lan && local.lan.linkRateMbps > 0.0) {
+            double lowMBs = qMax(1.0, (local.lan.linkRateMbps * 0.40) / 8.0);
+            double highMBs = qMax(lowMBs, (local.lan.linkRateMbps * 0.65) / 8.0);
+            return QStringLiteral("Link rate: %1 Mbps • Est. TCP: ~%2–%3 MB/s")
+                .arg(local.lan.linkRateMbps, 0, 'f', 0)
                 .arg(lowMBs, 0, 'f', 1)
                 .arg(highMBs, 0, 'f', 1);
         }
-        return QStringLiteral("Estimated throughput unknown until link rate is reported or transfer starts measuring.");
+        return QStringLiteral("Measured throughput shown once transfer starts.");
     }
 
     static TransferCompatibilityReport compareAndRecommend(
@@ -237,8 +225,8 @@ public:
         ReachabilityState lanReachability
     ) {
         TransferCompatibilityReport r;
-        r.activeBandLabel = local.routerLan.activeFrequencyMhz > 0
-            ? activeBandFromMhz(local.routerLan.activeFrequencyMhz)
+        r.activeBandLabel = local.lan.activeFrequencyMhz > 0
+            ? activeBandFromMhz(local.lan.activeFrequencyMhz)
             : QStringLiteral("Unknown / not reported");
         r.expectedPerformance = estimatePerformance(local, selectedTransport);
 
@@ -246,65 +234,46 @@ public:
         r.rows = {
             {QStringLiteral("2.4 GHz Wi-Fi HW/OS"), stateText(local.wifi.band24), peerState(peer.wifi.band24)},
             {QStringLiteral("5 GHz Wi-Fi HW/OS"), stateText(local.wifi.band5), peerState(peer.wifi.band5)},
-            {QStringLiteral("6 GHz Wi-Fi HW/OS"), stateText(local.wifi.band6), peerState(peer.wifi.band6)},
             {QStringLiteral("Wi-Fi Direct"), stateText(local.wifiDirect.available), peerState(peer.wifiDirectAvailable)},
-            {QStringLiteral("Router/LAN Path"), stateText(local.routerLan.available),
+            {QStringLiteral("LAN Path"), stateText(local.lan.available),
              lanReachability == ReachabilityState::Reachable ? QStringLiteral("Reachable") :
              lanReachability == ReachabilityState::ClientIsolationSuspected ? QStringLiteral("Blocked / isolation suspected") :
-             lanReachability == ReachabilityState::Unreachable ? QStringLiteral("Unreachable") : peerState(peer.routerLanAvailable)},
+             lanReachability == ReachabilityState::Unreachable ? QStringLiteral("Unreachable") : peerState(peer.lanAvailable)},
             {QStringLiteral("Active Network Freq"), r.activeBandLabel,
              peer.activeFrequencyMhz > 0 ? activeBandFromMhz(peer.activeFrequencyMhz) : QStringLiteral("Unknown")}
         };
 
-        // Missing / limitation diagnostics
         if (!local.iwAvailable) {
             r.missingDiagnostics << QStringLiteral("`iw` command unavailable or restricted; hardware band capabilities are Unknown.");
         }
-        if (local.wifi.band6 == CapabilityState::Supported && local.wifiDirect.band6 != CapabilityState::Supported) {
-            r.missingDiagnostics << QStringLiteral("Your device supports 6 GHz Wi-Fi, but 6 GHz Wi-Fi Direct is not exposed by this platform.");
-        } else if (local.wifi.band6 == CapabilityState::Unsupported) {
-            r.missingDiagnostics << QStringLiteral("Your device does not report 6 GHz Wi-Fi support.");
-        }
-        if (peer.known && peer.wifi.band6 != CapabilityState::Supported && requestedBand == BandMode::Band6GHz) {
-            r.missingDiagnostics << QStringLiteral("The other device does not confirm 6 GHz support; a dual/tri-band router may still bridge endpoints over LAN.");
+        if (requestedBand == BandMode::Band5GHz && local.wifi.band5 == CapabilityState::Unsupported) {
+            r.missingDiagnostics << QStringLiteral("5 GHz Wi-Fi was not reported by the local adapter.");
         }
         if (lanReachability == ReachabilityState::ClientIsolationSuspected || lanReachability == ReachabilityState::Unreachable) {
-            r.missingDiagnostics << QStringLiteral("LAN peer is unreachable (check firewall, subnet, or router AP client isolation).");
-        } else if (local.routerLan.available == CapabilityState::Supported && lanReachability == ReachabilityState::NotTested) {
-            r.missingDiagnostics << QStringLiteral("Both devices have LAN interfaces, but DirectDrop has not verified local reachability yet.");
+            r.missingDiagnostics << QStringLiteral("LAN peer is unreachable (check firewall, subnet, or AP client isolation).");
+        } else if (local.lan.available == CapabilityState::Supported && lanReachability == ReachabilityState::NotTested) {
+            r.missingDiagnostics << QStringLiteral("Both devices have LAN interfaces, but local reachability has not been verified yet.");
         }
 
-        // Recommendation logic
         if (lanReachability == ReachabilityState::Reachable) {
-            r.recommendedTransport = TransportKind::RouterLan;
+            r.recommendedTransport = TransportKind::Lan;
             r.recommendedBand = requestedBand;
-            r.recommendationHeadline = QStringLiteral("Recommended: Router/LAN (TLS 1.3) — peer reachable");
-            if (requestedBand != BandMode::AutoRecommended && local.routerLan.activeFrequencyMhz > 0) {
-                r.recommendationReason = QStringLiteral("Requested %1 through router; active OS link reports %2. Dual/tri-band routers can bridge different bands across endpoints.")
-                    .arg(bandLabel(requestedBand), r.activeBandLabel);
-            } else {
-                r.recommendationReason = QStringLiteral("Local network path verified; preserves TLS 1.3, SAS pairing, and SHA-256 verification.");
-            }
+            r.recommendationHeadline = QStringLiteral("LAN Ready (TLS 1.3 + SAS)");
+            r.recommendationReason = QStringLiteral("Local network path verified. Active OS link: %1.").arg(r.activeBandLabel);
         } else if (selectedTransport == TransportKind::WifiDirectP2p && local.wifiDirect.available == CapabilityState::Supported) {
             r.recommendedTransport = TransportKind::WifiDirectP2p;
-            if (requestedBand == BandMode::Band6GHz) {
-                r.recommendedBand = BandMode::AutoRecommended;
-                r.recommendationHeadline = QStringLiteral("6 GHz Wi-Fi Direct unavailable — use Auto/5 GHz P2P or Router/LAN");
-                r.recommendationReason = QStringLiteral("Wi-Fi Direct does not expose 6 GHz here. Switch to Router/LAN on a 6 GHz AP or choose Auto/5 GHz.");
-            } else {
-                r.recommendedBand = requestedBand;
-                r.recommendationHeadline = QStringLiteral("Recommended: Wi-Fi Direct (%1)").arg(bandLabel(requestedBand));
-                r.recommendationReason = QStringLiteral("Direct peer-to-peer link without requiring a shared router.");
-            }
-        } else if (local.routerLan.available == CapabilityState::Supported) {
-            r.recommendedTransport = TransportKind::RouterLan;
             r.recommendedBand = requestedBand;
-            r.recommendationHeadline = QStringLiteral("Recommended: Through Wi-Fi Router (LAN)");
-            r.recommendationReason = QStringLiteral("Wi-Fi Direct is unavailable or not selected; test LAN reachability or enter peer IP.");
+            r.recommendationHeadline = QStringLiteral("Wi-Fi Direct (%1)").arg(bandLabel(requestedBand));
+            r.recommendationReason = QStringLiteral("Direct peer-to-peer link without requiring a shared local network.");
+        } else if (local.lan.available == CapabilityState::Supported) {
+            r.recommendedTransport = TransportKind::Lan;
+            r.recommendedBand = requestedBand;
+            r.recommendationHeadline = QStringLiteral("LAN (Local Network)");
+            r.recommendationReason = QStringLiteral("Enter peer LAN IP and click Verify LAN to confirm reachability.");
         } else {
-            r.recommendedTransport = TransportKind::RouterLan;
+            r.recommendedTransport = TransportKind::Lan;
             r.recommendedBand = BandMode::AutoRecommended;
-            r.recommendationHeadline = QStringLiteral("Auto mode — connect Wi-Fi or verify permissions");
+            r.recommendationHeadline = QStringLiteral("Auto — check network or permissions");
             r.recommendationReason = QStringLiteral("Neither Wi-Fi Direct nor an active LAN IP was confirmed.");
         }
         return r;

@@ -47,6 +47,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnFolderUp: MaterialButton
 
     private lateinit var p2pController: WifiP2pController
+    private lateinit var tlsReceiverServer: TlsReceiverServer
+    private lateinit var lanDiscoveryHelper: LanDiscoveryHelper
+    private lateinit var usbTransportManager: UsbTransportManager
+    private var connectionState: ConnectionState = ConnectionState.IDLE
     private lateinit var browserAdapter: BrowserAdapter
     private lateinit var deviceAdapter: DeviceAdapter
     private var selectedDevice: WifiP2pDevice? = null
@@ -211,18 +215,22 @@ class MainActivity : AppCompatActivity() {
         val lanIpInput: android.widget.EditText = findViewById(R.id.lanIpInput)
         val btnVerifyLan: MaterialButton = findViewById(R.id.btnVerifyLan)
         val btnConnectLan: MaterialButton = findViewById(R.id.btnConnectLan)
+        val usbControlRow: View = findViewById(R.id.usbControlRow)
+        val usbStatusText: TextView = findViewById(R.id.usbStatusText)
+        val btnRetryUsb: MaterialButton = findViewById(R.id.btnRetryUsb)
         val btnLearnMore: MaterialButton = findViewById(R.id.btnLearnMore)
         val btnBackFromLearnMore: MaterialButton = findViewById(R.id.btnBackFromLearnMore)
         val learnMoreBodyText: TextView = findViewById(R.id.learnMoreBodyText)
 
-        var activeTransport = ActiveTransport.WIFI_DIRECT
+        var activeTransport = TransportMode.WIFI_DIRECT
         var lanReachability = ReachabilityState.NOT_TESTED
         var currentPeerCaps = PeerCapabilities()
 
         transportSelector.setSegments(
             listOf(
-                LiquidSegmentedSelectorView.Segment("p2p", "Direct (P2P)"),
-                LiquidSegmentedSelectorView.Segment("lan", "Through Router")
+                LiquidSegmentedSelectorView.Segment("p2p", "Wi-Fi Direct"),
+                LiquidSegmentedSelectorView.Segment("lan", "LAN"),
+                LiquidSegmentedSelectorView.Segment("usb", "USB Cable")
             ),
             initialIndex = 0
         )
@@ -241,7 +249,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         transportSelector.onSegmentSelected = { _, seg ->
-            activeTransport = if (seg.id == "p2p") ActiveTransport.WIFI_DIRECT else ActiveTransport.ROUTER_LAN
+            activeTransport = when (seg.id) {
+                "lan" -> TransportMode.LAN
+                "usb" -> TransportMode.USB_CABLE
+                else -> TransportMode.WIFI_DIRECT
+            }
+            usbControlRow.visibility = if (activeTransport == TransportMode.USB_CABLE) View.VISIBLE else View.GONE
+            bandSelector.visibility = if (activeTransport == TransportMode.USB_CABLE) View.GONE else View.VISIBLE
+            if (activeTransport == TransportMode.USB_CABLE) {
+                usbTransportManager.refreshUsbState()
+            }
             refreshBandTelemetry(bandSelector.selectedBand)
         }
 
@@ -279,17 +296,20 @@ class MainActivity : AppCompatActivity() {
         btnConnectLan.setOnClickListener {
             val ip = lanIpInput.text?.toString()?.trim().orEmpty()
             if (ip.isEmpty()) {
-                statusText.text = "Enter desktop LAN IP (e.g. 192.168.1.42) for TLS 1.3 fallback."
+                statusText.text = "Enter peer LAN IP (e.g. 192.168.1.42) for TLS 1.3 LAN transfer."
                 return@setOnClickListener
             }
             connectedHostIp = ip
-            activeTransport = ActiveTransport.ROUTER_LAN
+            activeTransport = TransportMode.LAN
             transportSelector.setSelectedIndex(1, notify = false)
-            statusText.text = "Router/LAN target: $ip:47291 (TLS 1.3 + SAS)"
+            connectionState = ConnectionState.CONNECTING
+            statusText.text = "LAN target: $ip:47291 (TLS 1.3 + SAS)"
             lifecycleScope.launch(Dispatchers.IO) {
                 val res = BandCapabilityManager.probeTcpReachability(ip, 47291)
                 withContext(Dispatchers.Main) {
                     lanReachability = res
+                    connectionState = if (res == ReachabilityState.REACHABLE) ConnectionState.CONNECTED else ConnectionState.FAILED
+                    statusText.text = "LAN ($ip): ${res.label}"
                     refreshBandTelemetry(bandSelector.selectedBand)
                 }
             }
@@ -299,12 +319,8 @@ class MainActivity : AppCompatActivity() {
         deviceRecycler.layoutManager = LinearLayoutManager(this)
         deviceAdapter = DeviceAdapter { dev ->
             selectedDevice = dev
-            activeTransport = ActiveTransport.WIFI_DIRECT
-            if (bandSelector.selectedBand == LiquidBandSelectorView.Band.GHZ_6) {
-                refreshBandTelemetry(bandSelector.selectedBand)
-                statusText.text = "6 GHz unavailable for Wi-Fi Direct; choose Auto, 5 GHz, or Use LAN."
-                return@DeviceAdapter
-            }
+            activeTransport = TransportMode.WIFI_DIRECT
+            connectionState = ConnectionState.CONNECTION_REQUESTED
             val band = when (bandSelector.selectedBand) {
                 LiquidBandSelectorView.Band.GHZ_24 -> WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
                 LiquidBandSelectorView.Band.GHZ_5 -> WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
@@ -493,18 +509,90 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val showSasDialog: (String, String, (Boolean) -> Unit) -> Unit = { peerName, sasCode, respond ->
+            runOnUiThread {
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("Confirm Pairing")
+                    .setMessage("Device '$peerName' wants to send files.\n\nVerification Code: $sasCode\n\nAccept this transfer?")
+                    .setPositiveButton("Accept") { _, _ -> respond(true) }
+                    .setNegativeButton("Reject") { _, _ -> respond(false) }
+                    .setCancelable(false)
+                    .show()
+            }
+        }
+
+        tlsReceiverServer = TlsReceiverServer(
+            context = this,
+            onSasPrompt = showSasDialog,
+            onProgress = { verified, total, currentFile, mbps ->
+                runOnUiThread {
+                    val pct = if (total > 0) (verified * 100) / total else 0
+                    transferScreenProgress.progress = pct
+                    val speedStr = if (mbps > 0.01) " (%.2f MB/s)".format(mbps) else ""
+                    transferScreenSummary.text = "Receiving $verified/$total — $currentFile$speedStr"
+                    if (total > 0) recentHistoryText.text = "Last received: $verified/$total ($currentFile)"
+                }
+            },
+            onStatus = { msg -> runOnUiThread { statusText.text = msg } }
+        ).also { it.start(47291) }
+
+        lanDiscoveryHelper = LanDiscoveryHelper(this) { peers ->
+            runOnUiThread {
+                val first = peers.firstOrNull()
+                if (first != null && connectedHostIp == null) {
+                    connectedHostIp = first.ip
+                    lanIpInput.setText(first.ip)
+                    statusText.text = "Discovered peer ${first.name} (${first.ip})"
+                }
+            }
+        }.also { it.start("${Build.MANUFACTURER} ${Build.MODEL}", 47291) }
+
+        usbTransportManager = UsbTransportManager(
+            context = this,
+            onSasPrompt = showSasDialog,
+            onProgress = { verified, total, currentFile, mbps ->
+                runOnUiThread {
+                    val pct = if (total > 0) (verified * 100) / total else 0
+                    transferScreenProgress.progress = pct
+                    val speedStr = if (mbps > 0.01) " (%.2f MB/s)".format(mbps) else ""
+                    transferScreenSummary.text = "USB: $verified/$total — $currentFile$speedStr"
+                }
+            }
+        )
+        btnRetryUsb.setOnClickListener { usbTransportManager.refreshUsbState() }
+
+        lifecycleScope.launch {
+            usbTransportManager.usbState.collect { st ->
+                val detail = usbTransportManager.statusDetail.value
+                usbStatusText.text = "${st.label}: $detail"
+                if (activeTransport == TransportMode.USB_CABLE) {
+                    statusText.text = "${st.label}: $detail"
+                }
+            }
+        }
+
         p2pController = WifiP2pController(
             this,
             onPeersChanged = { peers ->
                 discoveredPeers = peers
-                if (peers.isNotEmpty()) radarScanView.setScanning(false)
+                if (peers.isNotEmpty()) {
+                    radarScanView.setScanning(false)
+                    connectionState = ConnectionState.DEVICE_FOUND
+                }
                 deviceAdapter.submitList(peers)
                 statusText.text = if (peers.isEmpty()) "No devices found yet." else "Found ${peers.size} device(s) — tap to connect"
             },
             onGroupConnected = { goIp, isGo ->
                 radarScanView.setScanning(false)
-                connectedHostIp = if (!isGo) goIp else null
-                statusText.text = "Wi-Fi Direct Connected (GO=$goIp)"
+                connectionState = ConnectionState.CONNECTED
+                if (!isGo && goIp.isNotEmpty()) {
+                    connectedHostIp = goIp
+                    statusText.text = "Wi-Fi Direct Connected (Peer GO=$goIp)"
+                } else {
+                    // When this phone is Group Owner, restart LAN beacon on P2P interface so Group Client is discovered
+                    lanDiscoveryHelper.start("${Build.MANUFACTURER} ${Build.MODEL}", 47291)
+                    statusText.text = "Wi-Fi Direct Group Owner ready — waiting for peer IP or incoming transfer"
+                }
             },
             onStatus = { msg -> statusText.text = msg }
         )
@@ -513,25 +601,25 @@ class MainActivity : AppCompatActivity() {
 
         btnDiscover.setOnClickListener {
             if (hasRequiredPermissions()) {
+                connectionState = ConnectionState.DISCOVERING
                 radarScanView.setScanning(true)
                 p2pController.discoverPeers()
             } else {
+                connectionState = ConnectionState.AWAITING_PERMISSION
                 requestRuntimePermissions()
             }
         }
         btnConnect.setOnClickListener {
-            if (bandSelector.selectedBand == LiquidBandSelectorView.Band.GHZ_6) {
-                statusText.text = "6 GHz unavailable for Wi-Fi Direct; choose Auto, 5 GHz, or Use LAN."
-                return@setOnClickListener
-            }
             val band = when (bandSelector.selectedBand) {
                 LiquidBandSelectorView.Band.GHZ_24 -> WifiP2pConfig.GROUP_OWNER_BAND_2GHZ
                 LiquidBandSelectorView.Band.GHZ_5 -> WifiP2pConfig.GROUP_OWNER_BAND_5GHZ
                 else -> WifiP2pConfig.GROUP_OWNER_BAND_AUTO
             }
             val target = selectedDevice ?: discoveredPeers.firstOrNull()
-            target?.let { p2pController.connectToPeer(it, band) }
-                ?: run { statusText.text = "No peers discovered yet. Use LAN IP fallback if needed." }
+            target?.let {
+                connectionState = ConnectionState.CONNECTING
+                p2pController.connectToPeer(it, band)
+            } ?: run { statusText.text = "No peers discovered yet. Use LAN IP if on same network." }
         }
 
         lifecycleScope.launch {
@@ -561,22 +649,35 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnTransfer.setOnClickListener {
-            val host = connectedHostIp ?: run {
-                statusText.text = "Connect to laptop via Wi-Fi Direct first."
-                return@setOnClickListener
-            }
             val files = selectedMap.values.toList()
             if (files.isEmpty()) {
                 statusText.text = "Select items first."
                 return@setOnClickListener
             }
-            showPage(transferScreen)
             val devId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "android"
+            val devName = "${Build.MANUFACTURER} ${Build.MODEL}"
+
+            if (activeTransport == TransportMode.USB_CABLE) {
+                if (usbTransportManager.usbState.value != UsbState.READY) {
+                    statusText.text = "USB channel not ready (${usbTransportManager.usbState.value.label})."
+                    return@setOnClickListener
+                }
+                showPage(transferScreen)
+                usbTransportManager.sendFilesOverUsb(files, devId, devName)
+                return@setOnClickListener
+            }
+
+            val host = connectedHostIp ?: run {
+                statusText.text = "Connect via Wi-Fi Direct or LAN first."
+                return@setOnClickListener
+            }
+            connectionState = ConnectionState.TRANSFERRING
+            showPage(transferScreen)
             TransferService.startTransfer(
                 this,
                 host = host,
                 deviceId = devId,
-                deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
+                deviceName = devName,
                 files = files
             )
         }
@@ -585,11 +686,20 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         p2pController.register()
+        usbTransportManager.register()
     }
 
     override fun onPause() {
         super.onPause()
         p2pController.unregister()
+        usbTransportManager.unregister()
+    }
+
+    override fun onDestroy() {
+        tlsReceiverServer.stop()
+        lanDiscoveryHelper.stop()
+        usbTransportManager.closeSession()
+        super.onDestroy()
     }
 
     private fun requiredPermissions(): Array<String> {

@@ -89,6 +89,7 @@ class ProtocolClient(private val context: Context) {
         val socket = sslCtx.socketFactory.createSocket() as SSLSocket
         socket.enabledProtocols = arrayOf("TLSv1.3")
         socket.tcpNoDelay = true
+        socket.soTimeout = 30000
         socket.sendBufferSize = 2 * 1024 * 1024
         socket.connect(InetSocketAddress(host, port), 10000)
         socket.startHandshake()
@@ -169,9 +170,11 @@ class ProtocolClient(private val context: Context) {
             sendJson(out, Protocol.MSG_FILE_END, JSONObject())
             val endAck = readFrame(inp)
             val endJson = JSONObject(String(endAck.second))
-            if (endJson.optBoolean("ok", false)) {
-                verified++
+            if (!endJson.optBoolean("ok", false)) {
+                socket.close()
+                throw IllegalStateException(endJson.optString("error", "Receiver rejected integrity verification for ${f.relativePath}"))
             }
+            verified++
         }
 
         sendJson(out, Protocol.MSG_JOB_COMPLETE, JSONObject())

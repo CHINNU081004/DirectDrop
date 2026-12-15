@@ -58,8 +58,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_server = new TlsReceiverServer(this);
     m_lanDiscovery = new LanDiscoveryService(this);
     m_adapterCap = AdaptiveWifiPolicy::probeCapabilities();
-    if (!m_adapterCap.supportsP2p() && m_adapterCap.routerLan.available == CapabilityState::Supported) {
-        m_activeTransport = TransportKind::RouterLan;
+    if (!m_adapterCap.supportsP2p() && m_adapterCap.lan.available == CapabilityState::Supported) {
+        m_activeTransport = TransportKind::Lan;
     }
 
     auto* shell = new QWidget(this);
@@ -171,7 +171,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     auto* bandBoxLayout = new QVBoxLayout(bandBox);
     bandBoxLayout->setSpacing(8);
     auto* transportSel = new LiquidSegmentedSelector(
-        {QStringLiteral("Direct (Wi-Fi Direct)"), QStringLiteral("Through Wi-Fi Router (LAN)")}, bandBox);
+        {QStringLiteral("Wi-Fi Direct"), QStringLiteral("LAN (Local Network)")}, bandBox);
     m_transportSelector = transportSel;
     transportSel->setCurrentIndex(m_activeTransport == TransportKind::WifiDirectP2p ? 0 : 1, false);
     auto* connBandSel = new LiquidBandSelector(bandBox);
@@ -193,7 +193,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connRoot->addWidget(bandBox);
 
     connect(transportSel, &LiquidSegmentedSelector::selectionChanged, this, [this](int idx, const QString&) {
-        m_activeTransport = (idx == 0) ? TransportKind::WifiDirectP2p : TransportKind::RouterLan;
+        m_activeTransport = (idx == 0) ? TransportKind::WifiDirectP2p : TransportKind::Lan;
         refreshCompatibilityUi();
     });
     connect(connBandSel, &LiquidBandSelector::bandChanged, this, [this](int idx, const QString&) {
@@ -221,11 +221,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     connBoxLayout->addWidget(m_peerList);
     connRoot->addWidget(connBox);
 
-    auto* lanBox = new QGroupBox(QStringLiteral("Through Wi-Fi Router (Secure LAN • TLS 1.3)"), connectPage);
+    auto* lanBox = new QGroupBox(QStringLiteral("LAN Transfer (TLS 1.3 • Local Network)"), connectPage);
     auto* lanLayout = new QVBoxLayout(lanBox);
-    QString localIps = m_adapterCap.routerLan.lanAddresses.isEmpty()
+    QString localIps = m_adapterCap.lan.lanAddresses.isEmpty()
         ? QStringLiteral("No active LAN IP")
-        : m_adapterCap.routerLan.lanAddresses.join(QStringLiteral(", "));
+        : m_adapterCap.lan.lanAddresses.join(QStringLiteral(", "));
     auto* lblLocalLan = new QLabel(QStringLiteral("This device LAN endpoint: %1 : 47291").arg(localIps), lanBox);
     lblLocalLan->setStyleSheet(QStringLiteral("color: rgba(255,255,255,0.80); font-size: 12px;"));
     m_lanPeerList = new QListWidget(lanBox);
@@ -234,7 +234,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     m_lanIpEdit = new QLineEdit(lanBox);
     m_lanIpEdit->setPlaceholderText(QStringLiteral("Manual peer IP (e.g. 192.168.1.42 or 192.168.1.42:47291)"));
     m_btnTestLan = new QPushButton(QStringLiteral("Verify LAN"), lanBox);
-    m_btnConnectLan = new QPushButton(QStringLiteral("Use Router/LAN"), lanBox);
+    m_btnConnectLan = new QPushButton(QStringLiteral("Use LAN"), lanBox);
     m_btnTestLan->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     m_btnConnectLan->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     lanRow->addWidget(m_lanIpEdit, 1);
@@ -430,23 +430,24 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         }
         m_lanTargetIp = ip;
         m_lanTargetPort = port;
-        m_activeTransport = TransportKind::RouterLan;
+        m_activeTransport = TransportKind::Lan;
         if (auto* ts = qobject_cast<LiquidSegmentedSelector*>(m_transportSelector)) {
             ts->setCurrentIndex(1, false);
         }
         m_lanReachability = LanDiscoveryService::probeTcpReachability(ip, port);
-        m_lblP2pStatus->setText(QStringLiteral("Transport: Router/LAN (%1:%2)").arg(m_lanTargetIp).arg(m_lanTargetPort));
-        appendLog(QStringLiteral("Router/LAN target set to %1:%2 (TLS 1.3 + SAS)").arg(m_lanTargetIp).arg(m_lanTargetPort));
+        m_lblP2pStatus->setText(QStringLiteral("Transport: LAN (%1:%2)").arg(m_lanTargetIp).arg(m_lanTargetPort));
+        appendLog(QStringLiteral("LAN target set to %1:%2 (TLS 1.3 + SAS)").arg(m_lanTargetIp).arg(m_lanTargetPort));
         refreshCompatibilityUi();
     });
 
     QSettings settings(QStringLiteral("DirectDrop"), QStringLiteral("DirectDrop"));
-    int savedBand = qBound(0, settings.value(QStringLiteral("bandPreference"), 0).toInt(), 3);
+    int rawBand = settings.value(QStringLiteral("bandPreference"), 0).toInt();
+    int savedBand = (rawBand >= 0 && rawBand <= 2) ? rawBand : 0; // migrate legacy 6 GHz -> Auto
     applyBandPreference(savedBand, false);
 }
 
 void MainWindow::applyBandPreference(int idx, bool persist) {
-    int clamped = qBound(0, idx, 3);
+    int clamped = qBound(0, idx, 2);
     if (auto* ovBand = qobject_cast<LiquidBandSelector*>(m_bandSelector)) {
         if (ovBand->currentIndex() != clamped) ovBand->setCurrentIndex(clamped, false);
     }

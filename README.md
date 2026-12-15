@@ -1,17 +1,19 @@
-# DirectDrop v1.4.1
+# DirectDrop v1.5.0
 
-High-performance, verified, native **Wi-Fi Direct** & **Through Wi-Fi Router (Secure LAN TLS 1.3)** file-transfer system between Android (API 29–36) and Linux Desktop (C++20 + Qt 6).
+High-performance, verified, native **Wi-Fi Direct**, **LAN (TLS 1.3)**, and **USB-C Cable (AOA + ECDH AES-256-GCM)** file-transfer system between Android (API 29–36) and Linux Desktop (C++20 + Qt 6).
+
+## What's New in v1.5.0
+- **Android-to-Android Connection & Transfer Repair**:
+  - Added [TlsReceiverServer.kt](android/app/src/main/java/com/directdrop/app/TlsReceiverServer.kt) (TLS 1.3 receiver on port `47291` with AndroidKeyStore ECDSA cert, SAS pairing prompt, path-traversal guard, streaming SHA-256 verification, and atomic `.part` writes) so both phones can receive as well as send.
+  - Added [LanDiscoveryHelper.kt](android/app/src/main/java/com/directdrop/app/LanDiscoveryHelper.kt) and [ConnectionState.kt](android/app/src/main/java/com/directdrop/app/ConnectionState.kt) so Wi-Fi Direct Group Owners and Group Clients resolve each other's reachable IPv4 address reliably.
+- **Native USB-C-to-USB-C Transfer (`USB Cable` Mode)**:
+  - Implemented [UsbTransportManager.kt](android/app/src/main/java/com/directdrop/app/UsbTransportManager.kt) (Android Open Accessory AOA 2.0 Host + Accessory role negotiation) secured by [UsbCryptoSession.kt](android/app/src/main/java/com/directdrop/app/UsbCryptoSession.kt) (**ECDH P-256 + HKDF-SHA256 + AES-256-GCM + 6-digit SAS**), independent of Wi-Fi/LAN.
+- **Transport & UI Cleanup**:
+  - Removed obsolete `6 GHz` selection and `Through Wi-Fi Router` mode across Android and Desktop; retained `Auto | 2.4 GHz | 5 GHz` for Wi-Fi Direct and `LAN`.
+  - Removed redundant technical labels (`Liquid Glass`, `Wi-Fi Direct` sidebar clutter).
+- **Automated Release Workflow**: Added [.github/workflows/release.yml](.github/workflows/release.yml) triggered by `v*` tags.
 
 ## What's New in v1.4.1
-- **Three-Layer Capability Model** (`desktop/AdaptiveWifiPolicy.hpp`, `android/.../BandCapabilityManager.kt`):
-  - Strictly separates **Wi-Fi Hardware/OS Support**, **Wi-Fi Direct Group-Band Support**, and **Router/LAN Transfer Capability** (`Supported`, `Unsupported`, `PermissionRequired`, `Unknown`). Missing `iw` or missing permissions report `Unknown` / `PermissionRequired` rather than false `Unsupported`.
-- **Transport Selector & Two-Device Compatibility Comparison**:
-  - Explicit **Direct (Wi-Fi Direct)** vs **Through Wi-Fi Router (LAN)** transport selector paired with live **You vs Peer** capability comparison, **Expected Performance** (link rate + conservative TCP range vs unknown), and real TCP reachability checks (`Verify LAN`).
-  - Correctly handles dual/tri-band routers bridging endpoints on different bands (e.g. 6 GHz + 5 GHz) without falsely rejecting valid LAN paths.
-- **Dynamic In-App "Learn More" Page** (`desktop/LearnMorePage.hpp`, `android/.../learnMorePage`):
-  - Explains 2.4/5/6 GHz trade-offs, why 6 GHz Wi-Fi HW can work while Wi-Fi Direct does not, peer compatibility, router effects, and device-specific missing capabilities.
-
-## What's New in v1.4.0
 - **Four-Option Liquid-Glass Band Selector (`Auto | 2.4 GHz | 5 GHz | 6 GHz`)**:
   - Extended `LiquidBandSelector` (desktop) and `LiquidBandSelectorView` (Android) to all 4 options with persistent preference storage (`QSettings` / `SharedPreferences`).
 - **Central Capability Detection & Honest Band Negotiation** (`desktop/AdaptiveWifiPolicy.hpp`, `android/.../BandCapabilityManager.kt`):
@@ -53,7 +55,7 @@ High-performance, verified, native **Wi-Fi Direct** & **Through Wi-Fi Router (Se
 cmake -S desktop -B desktop/build -G Ninja
 cmake --build desktop/build --parallel
 ctest --test-dir desktop/build --output-on-failure
-sudo apt install "./releases/directdrop_1.4.1_amd64.deb"
+sudo apt install "./releases/directdrop_1.5.0_amd64.deb"
 ```
 
 ### Android
@@ -64,8 +66,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ## Release Artifacts (`releases/`)
-- `directdrop_1.4.1_amd64.deb` (earlier versions preserved)
-- `directdrop-1.4.1-debug.apk` (earlier versions preserved)
+- `directdrop_1.5.0_amd64.deb` (earlier versions preserved)
+- `directdrop-1.5.0-debug.apk` (earlier versions preserved)
 - `SHA256SUMS.txt`
 
 ## Known Limitations

@@ -21,8 +21,7 @@ class LiquidBandSelectorView @JvmOverloads constructor(
     enum class Band(val label: String) {
         AUTO("Auto"),
         GHZ_24("2.4 GHz"),
-        GHZ_5("5 GHz"),
-        GHZ_6("6 GHz")
+        GHZ_5("5 GHz")
     }
 
     var selectedBand: Band = Band.AUTO

@@ -257,58 +257,49 @@ private slots:
         }
     }
 
-    void testBandCapabilityMatrixAndFourOptions() {
+    void testBandCapabilityMatrixAndThreeOptions() {
         LiquidBandSelector bandSel;
-        QCOMPARE(bandSel.count(), 4);
-        bandSel.setCurrentIndex(3, true);
-        QCOMPARE(bandSel.currentText(), QStringLiteral("6 GHz"));
+        QCOMPARE(bandSel.count(), 3);
+        bandSel.setCurrentIndex(2, true);
+        QCOMPARE(bandSel.currentText(), QStringLiteral("5 GHz"));
 
         const QString iwAll = QStringLiteral(
-            "Frequencies:\n * 2412 MHz [1]\n * 5180 MHz [36]\n * 5955 MHz [1]\n"
+            "Frequencies:\n * 2412.0 MHz [1]\n * 5180.0 MHz [36]\n"
             "Supported interface modes:\n * P2P-client\n * P2P-GO\n#channels <= 2\n");
-        auto capAll = AdaptiveWifiPolicy::parseIwOutput(iwAll, QStringLiteral("freq: 5955\ntx bitrate: 1200.0 MBit/s"), true);
-        capAll.routerLan.available = CapabilityState::Supported;
-        QVERIFY(capAll.supports24GHz() && capAll.supports5GHz() && capAll.supports6GHz() && capAll.supportsP2p());
-        QCOMPARE(capAll.routerLan.activeFrequencyMhz, 5955);
-        QVERIFY(capAll.routerLan.linkRateMbps > 1000.0);
+        auto capAll = AdaptiveWifiPolicy::parseIwOutput(iwAll, QStringLiteral("freq: 5180\ntx bitrate: 866.7 MBit/s"), true);
+        capAll.lan.available = CapabilityState::Supported;
+        QVERIFY(capAll.supports24GHz() && capAll.supports5GHz() && capAll.supportsP2p());
+        QCOMPARE(capAll.lan.activeFrequencyMhz, 5180);
+        QVERIFY(capAll.lan.linkRateMbps > 800.0);
 
-        // 1-2. 6 GHz HW supported, but 6 GHz Wi-Fi Direct NOT exposed -> separate layers & Learn More diagnostic
-        PeerCapabilities peerAll{QStringLiteral("Phone"), true, {CapabilityState::Supported, CapabilityState::Supported, CapabilityState::Supported}, CapabilityState::Supported, CapabilityState::Supported, 5955};
-        auto repP2p6 = AdaptiveWifiPolicy::compareAndRecommend(capAll, peerAll, TransportKind::WifiDirectP2p, BandMode::Band6GHz, ReachabilityState::NotTested);
-        QCOMPARE(capAll.wifi.band6, CapabilityState::Supported);
-        QCOMPARE(capAll.wifiDirect.band6, CapabilityState::Unsupported);
-        QVERIFY(repP2p6.recommendationHeadline.contains(QStringLiteral("unavailable")));
-        QVERIFY(repP2p6.missingDiagnostics.join('\n').contains(QStringLiteral("6 GHz Wi-Fi Direct")));
+        // LAN verified reachability
+        PeerCapabilities peerDual{QStringLiteral("Phone"), true, {CapabilityState::Supported, CapabilityState::Supported}, CapabilityState::Supported, CapabilityState::Supported, 5180};
+        auto repLan = AdaptiveWifiPolicy::compareAndRecommend(capAll, peerDual, TransportKind::Lan, BandMode::Band5GHz, ReachabilityState::Reachable);
+        QCOMPARE(repLan.recommendedTransport, TransportKind::Lan);
+        QVERIFY(repLan.recommendationHeadline.contains(QStringLiteral("LAN Ready")));
+        QVERIFY(repLan.expectedPerformance.contains(QStringLiteral("867 Mbps")));
 
-        // 3. Router/LAN bridges different endpoint bands (6 GHz local + 5 GHz peer) -> still Recommended & Reachable
-        PeerCapabilities peerDual{QStringLiteral("Laptop"), true, {CapabilityState::Supported, CapabilityState::Supported, CapabilityState::Unsupported}, CapabilityState::Supported, CapabilityState::Supported, 5180};
-        auto repLanDiff = AdaptiveWifiPolicy::compareAndRecommend(capAll, peerDual, TransportKind::RouterLan, BandMode::Band6GHz, ReachabilityState::Reachable);
-        QCOMPARE(repLanDiff.recommendedTransport, TransportKind::RouterLan);
-        QVERIFY(repLanDiff.recommendationReason.contains(QStringLiteral("bridge different bands")));
-        QVERIFY(repLanDiff.expectedPerformance.contains(QStringLiteral("1200 Mbps")));
-
-        // 4. Missing `iw` -> Unknown (never conflated with Unsupported)
+        // Missing `iw` -> Unknown (never conflated with Unsupported)
         auto capNoIw = AdaptiveWifiPolicy::parseIwOutput(QString(), QString(), false);
         QCOMPARE(capNoIw.wifi.band24, CapabilityState::Unknown);
         QCOMPARE(capNoIw.wifi.band5, CapabilityState::Unknown);
-        QCOMPARE(capNoIw.wifi.band6, CapabilityState::Unknown);
         QCOMPARE(capNoIw.wifiDirect.available, CapabilityState::Unknown);
 
-        // 5. Unknown peer capability + Client Isolation -> explicit diagnostic
+        // Unknown peer capability + Client Isolation -> explicit diagnostic
         PeerCapabilities peerUnknown;
-        auto repIso = AdaptiveWifiPolicy::compareAndRecommend(capAll, peerUnknown, TransportKind::RouterLan, BandMode::Band5GHz, ReachabilityState::ClientIsolationSuspected);
+        auto repIso = AdaptiveWifiPolicy::compareAndRecommend(capAll, peerUnknown, TransportKind::Lan, BandMode::Band5GHz, ReachabilityState::ClientIsolationSuspected);
         QVERIFY(repIso.missingDiagnostics.join('\n').contains(QStringLiteral("client isolation")));
 
-        // 6. Selected 5 GHz while active network is 2.4 GHz -> never fakes 5 GHz as active
+        // Selected 5 GHz while active network is 2.4 GHz -> never fakes 5 GHz as active
         auto cap24Active = AdaptiveWifiPolicy::parseIwOutput(iwAll, QStringLiteral("freq: 2412"), true);
-        cap24Active.routerLan.available = CapabilityState::Supported;
-        auto repMismatch = AdaptiveWifiPolicy::compareAndRecommend(cap24Active, peerDual, TransportKind::RouterLan, BandMode::Band5GHz, ReachabilityState::Reachable);
+        cap24Active.lan.available = CapabilityState::Supported;
+        auto repMismatch = AdaptiveWifiPolicy::compareAndRecommend(cap24Active, peerDual, TransportKind::Lan, BandMode::Band5GHz, ReachabilityState::Reachable);
         QVERIFY(repMismatch.activeBandLabel.contains(QStringLiteral("2.4 GHz")));
         QVERIFY(repMismatch.recommendationReason.contains(QStringLiteral("2.4 GHz")));
 
-        // 7. LearnMorePage updates dynamically from detected gaps
+        // LearnMorePage updates dynamically from detected gaps
         LearnMorePage learnMore;
-        learnMore.updateFromReport(capAll, repP2p6);
+        learnMore.updateFromReport(capAll, repLan);
     }
 };
 

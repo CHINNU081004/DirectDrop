@@ -21,8 +21,8 @@
             android:layout_height="?attr/actionBarSize"
             app:title="DirectDrop"
             app:titleTextColor="#FFFFFF"
-            app:subtitle="Liquid Glass • Wi-Fi Direct"
-            app:subtitleTextColor="#82B1FF" />
+            app:subtitle="Fast local device-to-device sharing"
+            app:subtitleTextColor="#CBD5E1" />
     </com.google.android.material.appbar.AppBarLayout>
 
     <FrameLayout
@@ -479,6 +479,43 @@
                     android:text="Expected performance: Unknown"
                     android:textColor="#94A3B8"
                     android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/usbControlRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/liquid_glass_card"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:padding="10dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/usbStatusText"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Cable not detected"
+                        android:textColor="#F1F5F9"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnRetryUsb"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="38dp"
+                        android:layout_marginStart="8dp"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="12dp"
+                        android:text="Check USB"
+                        android:textColor="#FFFFFF"
+                        android:textSize="12sp"
+                        app:backgroundTint="#24FFFFFF"
+                        app:cornerRadius="50dp"
+                        app:strokeColor="#77FFFFFF"
+                        app:strokeWidth="1dp" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/compatComparisonText"

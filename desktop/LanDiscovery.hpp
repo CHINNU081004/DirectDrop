@@ -79,9 +79,8 @@ private slots:
         obj[QStringLiteral("bands")] = m_localCap.summary;
         obj[QStringLiteral("w24")] = static_cast<int>(m_localCap.wifi.band24);
         obj[QStringLiteral("w5")] = static_cast<int>(m_localCap.wifi.band5);
-        obj[QStringLiteral("w6")] = static_cast<int>(m_localCap.wifi.band6);
         obj[QStringLiteral("p2p")] = static_cast<int>(m_localCap.wifiDirect.available);
-        obj[QStringLiteral("freq")] = m_localCap.routerLan.activeFrequencyMhz;
+        obj[QStringLiteral("freq")] = m_localCap.lan.activeFrequencyMhz;
         QByteArray datagram = QJsonDocument(obj).toJson(QJsonDocument::Compact);
         m_sock->writeDatagram(datagram, QHostAddress::Broadcast, kDiscoveryPort);
     }
@@ -103,7 +102,7 @@ private slots:
             QString ip = sender.toString();
             if (ip.startsWith(QStringLiteral("::ffff:"))) ip = ip.mid(7);
             if (ip.isEmpty() || ip == QStringLiteral("127.0.0.1") ||
-                m_localCap.routerLan.lanAddresses.contains(ip)) continue;
+                m_localCap.lan.lanAddresses.contains(ip)) continue;
 
             auto toCap = [](int v) -> CapabilityState {
                 return (v >= 0 && v <= 3) ? static_cast<CapabilityState>(v) : CapabilityState::Unknown;
@@ -118,9 +117,8 @@ private slots:
             info.caps.known = obj.contains(QStringLiteral("w24"));
             info.caps.wifi.band24 = toCap(obj.value(QStringLiteral("w24")).toInt(3));
             info.caps.wifi.band5 = toCap(obj.value(QStringLiteral("w5")).toInt(3));
-            info.caps.wifi.band6 = toCap(obj.value(QStringLiteral("w6")).toInt(3));
             info.caps.wifiDirectAvailable = toCap(obj.value(QStringLiteral("p2p")).toInt(3));
-            info.caps.routerLanAvailable = CapabilityState::Supported;
+            info.caps.lanAvailable = CapabilityState::Supported;
             info.caps.activeFrequencyMhz = obj.value(QStringLiteral("freq")).toInt(0);
             m_peers.insert(ip, info);
             emit peersUpdated(m_peers.values());
