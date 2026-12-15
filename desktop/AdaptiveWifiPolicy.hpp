@@ -84,6 +84,16 @@ struct ComparisonRow {
     QString peerValue;
 };
 
+struct TransportScore {
+    TransportKind transport = TransportKind::Lan;
+    int score = 0;
+    bool available = false;
+    bool isDirectRoute = false;
+    bool requiresInternet = false;
+    QString routeLabel;
+    QString reason;
+};
+
 struct TransferCompatibilityReport {
     TransportKind recommendedTransport = TransportKind::Lan;
     BandMode recommendedBand = BandMode::AutoRecommended;
@@ -277,6 +287,60 @@ public:
             r.recommendationReason = QStringLiteral("Neither Wi-Fi Direct nor an active LAN IP was confirmed.");
         }
         return r;
+    }
+
+    static QList<TransportScore> scoreTransports(
+        const AdapterCapabilities& local,
+        const PeerCapabilities& peer,
+        ReachabilityState lanReachability,
+        double recentLanMbps = 0.0,
+        int p2pFailures = 0
+    ) {
+        QList<TransportScore> out;
+
+        // 1. Direct Wi-Fi P2P
+        TransportScore p2p;
+        p2p.transport = TransportKind::WifiDirectP2p;
+        p2p.isDirectRoute = true;
+        p2p.routeLabel = QStringLiteral("Direct Wi-Fi (P2P)");
+        p2p.available = (local.wifiDirect.available == CapabilityState::Supported) &&
+                        (!peer.known || peer.wifiDirectAvailable != CapabilityState::Unsupported);
+        if (p2p.available) {
+            p2p.score = 80 + (local.wifi.band5 == CapabilityState::Supported ? 20 : 0) - qMin(50, p2pFailures * 25);
+            p2p.reason = local.wifi.band5 == CapabilityState::Supported
+                ? QStringLiteral("Direct peer-to-peer link (5 GHz capable, no router hop)")
+                : QStringLiteral("Direct peer-to-peer link (2.4 GHz, no router hop)");
+        } else {
+            p2p.score = 0;
+            p2p.reason = QStringLiteral("Wi-Fi Direct unsupported or unavailable");
+        }
+        out.append(p2p);
+
+        // 2. Local Network (LAN)
+        TransportScore lan;
+        lan.transport = TransportKind::Lan;
+        lan.isDirectRoute = false;
+        lan.routeLabel = QStringLiteral("Local Network (LAN)");
+        lan.available = (local.lan.available == CapabilityState::Supported) &&
+                        (lanReachability != ReachabilityState::ClientIsolationSuspected);
+        if (lan.available) {
+            int base = (lanReachability == ReachabilityState::Reachable) ? 75 : 55;
+            if (local.lan.linkRateMbps >= 400.0 || recentLanMbps >= 30.0) base += 20;
+            else if (recentLanMbps > 0.0 && recentLanMbps < 5.0) base -= 15;
+            lan.score = base;
+            lan.reason = (lanReachability == ReachabilityState::Reachable)
+                ? QStringLiteral("Verified local LAN route (link %1 Mbps)").arg(local.lan.linkRateMbps, 0, 'f', 0)
+                : QStringLiteral("Local LAN interface available (reachability unverified)");
+        } else {
+            lan.score = 0;
+            lan.reason = QStringLiteral("No usable local LAN path");
+        }
+        out.append(lan);
+
+        std::sort(out.begin(), out.end(), [](const TransportScore& a, const TransportScore& b) {
+            return a.score > b.score;
+        });
+        return out;
     }
 };
 

@@ -25,6 +25,11 @@ data class TransferUiState(
     val verified: Int = 0,
     val total: Int = 0,
     val currentFile: String = "Idle",
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val currentMbps: Double = 0.0,
+    val averageMbps: Double = 0.0,
+    val etaSeconds: Long = 0L,
     val sasCode: String? = null,
     val error: String? = null
 )
@@ -84,6 +89,7 @@ class TransferService : Service() {
             state.value = TransferUiState(running = true, total = files.size, currentFile = "Connecting...")
             try {
                 val client = ProtocolClient(applicationContext)
+                var lastNotifMs = 0L
                 client.transferFiles(
                     host = host,
                     deviceId = deviceId,
@@ -94,9 +100,22 @@ class TransferService : Service() {
                     },
                     onProgress = { verified, total, current ->
                         state.value = state.value.copy(verified = verified, total = total, currentFile = current)
-                        val pct = if (total > 0) (verified * 100) / total else 0
-                        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                        nm.notify(NOTIF_ID, buildNotification("Sending $verified/$total: $current", pct, 100))
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastNotifMs >= 500L || verified == total) {
+                            lastNotifMs = nowMs
+                            val pct = if (total > 0) (verified * 100) / total else 0
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            nm.notify(NOTIF_ID, buildNotification("Sending $verified/$total: $current", pct, 100))
+                        }
+                    },
+                    onMetrics = { sent, totBytes, curMbps, avgMbps, eta ->
+                        state.value = state.value.copy(
+                            bytesTransferred = sent,
+                            totalBytes = totBytes,
+                            currentMbps = curMbps,
+                            averageMbps = avgMbps,
+                            etaSeconds = eta
+                        )
                     }
                 )
                 state.value = state.value.copy(running = false, currentFile = "Completed")

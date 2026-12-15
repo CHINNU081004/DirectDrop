@@ -75,8 +75,10 @@ class ProtocolClient(private val context: Context) {
         deviceId: String,
         deviceName: String,
         files: List<SelectedFile>,
+        chunkSizeBytes: Int = Protocol.CHUNK_SIZE,
         onSasCode: (String) -> Unit,
-        onProgress: (verified: Int, total: Int, currentFile: String) -> Unit
+        onProgress: (verified: Int, total: Int, currentFile: String) -> Unit,
+        onMetrics: ((bytesSent: Long, totalBytes: Long, currentMbps: Double, averageMbps: Double, etaSec: Long) -> Unit)? = null
     ) = withContext(Dispatchers.IO) {
         val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
@@ -130,7 +132,14 @@ class ProtocolClient(private val context: Context) {
         readFrame(inp) // ManifestAck
 
         var verified = 0
-        val buf = ByteArray(Protocol.CHUNK_SIZE)
+        val effectiveChunk = chunkSizeBytes.coerceIn(64 * 1024, 4 * 1024 * 1024)
+        val buf = ByteArray(effectiveChunk)
+        val frameBuf = ByteArray(16 + 8 + effectiveChunk)
+        val totalJobBytes = files.sumOf { maxOf(0L, it.size) }
+        var totalBytesSent = 0L
+        val jobStartNs = System.nanoTime()
+        var lastUiNs = jobStartNs
+
         for (f in files) {
             onProgress(verified, files.size, f.relativePath)
             val sha = computeSha256(f.uri)
@@ -158,12 +167,30 @@ class ProtocolClient(private val context: Context) {
                 while (true) {
                     val n = stream.read(buf)
                     if (n <= 0) break
-                    val payload = ByteBuffer.allocate(8 + n).order(ByteOrder.BIG_ENDIAN)
-                    payload.putLong(offset)
-                    payload.put(buf, 0, n)
-                    sendFrame(out, Protocol.MSG_FILE_CHUNK, payload.array(), flush = false)
+                    val payloadLen = 8 + n
+                    val hdr = ByteBuffer.wrap(frameBuf, 0, 24).order(ByteOrder.BIG_ENDIAN)
+                    hdr.putInt(Protocol.MAGIC)
+                    hdr.putShort(Protocol.VERSION_MAJOR)
+                    hdr.putShort(Protocol.VERSION_MINOR)
+                    hdr.putShort(Protocol.MSG_FILE_CHUNK)
+                    hdr.putShort(0)
+                    hdr.putInt(payloadLen)
+                    hdr.putLong(offset)
+                    System.arraycopy(buf, 0, frameBuf, 24, n)
+                    out.write(frameBuf, 0, 24 + n)
                     offset += n
-                    onProgress(verified, files.size, "${f.relativePath} (${offset * 100 / maxOf(1L, f.size)}%)")
+                    totalBytesSent += n
+
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastUiNs >= 250_000_000L) {
+                        val elapsedSec = maxOf(0.05, (nowNs - jobStartNs) / 1_000_000_000.0)
+                        val avgMbps = (totalBytesSent / (1024.0 * 1024.0)) / elapsedSec
+                        val remBytes = maxOf(0L, totalJobBytes - totalBytesSent)
+                        val etaSec = if (avgMbps > 0.01) ((remBytes / (1024.0 * 1024.0)) / avgMbps).toLong() else 0L
+                        onMetrics?.invoke(totalBytesSent, totalJobBytes, avgMbps, avgMbps, etaSec)
+                        onProgress(verified, files.size, "${f.relativePath} (${offset * 100 / maxOf(1L, f.size)}%)")
+                        lastUiNs = nowNs
+                    }
                 }
             }
             out.flush()
@@ -177,6 +204,9 @@ class ProtocolClient(private val context: Context) {
             verified++
         }
 
+        val totalSec = maxOf(0.01, (System.nanoTime() - jobStartNs) / 1_000_000_000.0)
+        val finalMbps = (totalBytesSent / (1024.0 * 1024.0)) / totalSec
+        onMetrics?.invoke(totalBytesSent, totalJobBytes, finalMbps, finalMbps, 0L)
         sendJson(out, Protocol.MSG_JOB_COMPLETE, JSONObject())
         out.flush()
         socket.close()

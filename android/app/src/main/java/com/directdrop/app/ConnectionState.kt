@@ -17,6 +17,7 @@ enum class ConnectionState(val label: String) {
 
 enum class TransportMode(val label: String) {
     WIFI_DIRECT("Wi-Fi Direct"),
+    LOCAL_HOTSPOT("Local Hotspot"),
     LAN("LAN"),
     USB_CABLE("USB Cable")
 }

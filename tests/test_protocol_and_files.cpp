@@ -6,6 +6,7 @@
 #include "FileManagerWidget.hpp"
 #include "LearnMorePage.hpp"
 #include "LiquidBandSelector.hpp"
+#include "TlsClient.hpp"
 #include "LiquidSidebar.hpp"
 
 #include <QCryptographicHash>
@@ -17,6 +18,7 @@
 #include <QSslConfiguration>
 #include <QSslSocket>
 #include <QTemporaryDir>
+#include <QtConcurrent>
 #include <QtTest/QtTest>
 
 using namespace directdrop;
@@ -300,6 +302,58 @@ private slots:
         // LearnMorePage updates dynamically from detected gaps
         LearnMorePage learnMore;
         learnMore.updateFromReport(capAll, repLan);
+    }
+
+    void testTransportScoringAndTlsThroughputBenchmark() {
+        const QString iwDual = QStringLiteral(
+            "Frequencies:\n * 2412.0 MHz [1]\n * 5180.0 MHz [36]\n"
+            "Supported interface modes:\n * P2P-client\n * P2P-GO\n");
+        auto cap = AdaptiveWifiPolicy::parseIwOutput(iwDual, QStringLiteral("freq: 2412\ntx bitrate: 72.2 MBit/s"), true);
+        cap.lan.available = CapabilityState::Supported;
+        PeerCapabilities peer{QStringLiteral("Phone"), true, {CapabilityState::Supported, CapabilityState::Supported}, CapabilityState::Supported, CapabilityState::Supported, 0};
+
+        auto scores = AdaptiveWifiPolicy::scoreTransports(cap, peer, ReachabilityState::Reachable, 2.5, 0);
+        QCOMPARE(scores.first().transport, TransportKind::WifiDirectP2p);
+        QVERIFY(scores.first().isDirectRoute);
+        QVERIFY(!scores.first().requiresInternet);
+
+        // Repeated P2P failures fall back cleanly to LAN
+        auto fallbackScores = AdaptiveWifiPolicy::scoreTransports(cap, peer, ReachabilityState::Reachable, 35.0, 2);
+        QCOMPARE(fallbackScores.first().transport, TransportKind::Lan);
+
+        // Real TLS 1.3 loopback throughput benchmark (32 MiB file across 256 KiB, 1 MiB, 4 MiB)
+        QTemporaryDir srcDir;
+        QTemporaryDir dstDir;
+        QString srcPath = srcDir.path() + QStringLiteral("/bench_32m.bin");
+        QFile f(srcPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QByteArray block(1024 * 1024, 'D');
+        for (int i = 0; i < 32; ++i) f.write(block);
+        f.close();
+
+        TlsReceiverServer server;
+        server.setDestinationRoot(dstDir.path());
+        server.setRequirePairingConfirmation(false);
+        QVERIFY(server.startListening(QHostAddress::LocalHost, 0));
+
+        const QList<int> chunkSizes = {256 * 1024, 1024 * 1024, 4 * 1024 * 1024};
+        for (int cs : chunkSizes) {
+            TlsSenderClient client;
+            client.setChunkSize(cs);
+            QString err;
+            auto fut = QtConcurrent::run([&]() {
+                return client.sendFiles(QStringLiteral("127.0.0.1"), server.serverPort(), {srcPath}, srcDir.path(), &err);
+            });
+            while (!fut.isFinished()) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            }
+            QVERIFY2(fut.result(), qPrintable(err));
+            QTest::qWait(80);
+            auto m = client.lastMetrics();
+            QCOMPARE(m.bytesSent, static_cast<uint64_t>(32ULL * 1024ULL * 1024ULL));
+            QVERIFY(m.averageMbps > 0.0);
+            qInfo() << "[Benchmark] chunk=" << (cs / 1024) << "KiB, avg=" << m.averageMbps << "MB/s, elapsed=" << m.elapsedMs << "ms";
+        }
     }
 };
 

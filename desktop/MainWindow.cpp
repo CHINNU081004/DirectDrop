@@ -473,9 +473,11 @@ void MainWindow::refreshCompatibilityUi() {
         static_cast<BandMode>(bandIdx),
         m_lanReachability);
 
+    auto ranked = AdaptiveWifiPolicy::scoreTransports(m_adapterCap, m_peerCap, m_lanReachability);
+    QString bestNote = ranked.isEmpty() ? QString() : QStringLiteral(" • Best: %1 (Local route, no internet)").arg(ranked.first().routeLabel);
     if (m_lblBandPolicy) m_lblBandPolicy->setText(report.recommendationReason);
     if (m_lblConnBandStatus) {
-        m_lblConnBandStatus->setText(QStringLiteral("%1 • Active Link: %2").arg(report.recommendationHeadline, report.activeBandLabel));
+        m_lblConnBandStatus->setText(QStringLiteral("%1 • Active Link: %2%3").arg(report.recommendationHeadline, report.activeBandLabel, bestNote));
     }
     if (m_lblConnWhy) {
         m_lblConnWhy->setText(QStringLiteral("Why this option? %1").arg(report.recommendationReason));

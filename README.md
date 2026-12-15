@@ -1,6 +1,20 @@
-# DirectDrop v1.5.0
+# DirectDrop v1.6.0
 
-High-performance, verified, native **Wi-Fi Direct**, **LAN (TLS 1.3)**, and **USB-C Cable (AOA + ECDH AES-256-GCM)** file-transfer system between Android (API 29–36) and Linux Desktop (C++20 + Qt 6).
+High-performance, verified, native **Wi-Fi Direct**, **Local-Only Hotspot**, **LAN (TLS 1.3)**, and **USB-C Cable (AOA + ECDH AES-256-GCM)** file-transfer system between Android (API 29–36) and Linux Desktop (C++20 + Qt 6).
+
+## What's New in v1.6.0 — Universal High-Speed Direct Transfer Engine
+- **High-Throughput TLS 1.3 Streaming Pipeline** (`desktop/TlsClient.hpp`, `desktop/TlsServer.cpp`, `android/.../ProtocolClient.kt`, `android/.../TransferService.kt`):
+  - Enabled socket `LowDelayOption` (`TCP_NODELAY`) and `2 MiB` send/receive socket buffers on both Desktop and Android.
+  - Eliminated per-chunk heap allocations using reusable pre-allocated chunk/frame buffers, configurable chunk sizes (`256 KiB` / `1 MiB` / `4 MiB`), and `8 MiB` write-queue backpressure guards.
+  - Throttled UI/notification progress emissions (`150 ms` Desktop, `250 ms` Android metrics, `500 ms` Android notification) with live `MB/s` and `ETA` telemetry.
+  - **Measured Loopback TLS 1.3 Benchmark** (`32 MiB` payload via `DirectDropTests::testTransportScoringAndTlsThroughputBenchmark`):
+    - `256 KiB` chunks: `52.1173 MB/s` (`614 ms`)
+    - `1024 KiB` (`1 MiB`) chunks: `55.1724 MB/s` (`580 ms`)
+    - `4096 KiB` (`4 MiB`) chunks: `33.5782 MB/s` (`953 ms`)
+- **Capability-Driven Transport Scoring (`TransportScore`)** (`desktop/AdaptiveWifiPolicy.hpp`, `android/.../BandCapabilityManager.kt`):
+  - Ranks local transports (`WIFI_DIRECT`, `LOCAL_HOTSPOT`, `LAN`, `USB_CABLE`) using 5 GHz capability, verified local reachability, link rate, recent throughput (`MB/s`), and failure history—never silently falling back to an internet relay.
+- **Explicit Local-Only Hotspot Mode on Android** (`android/.../LocalHotspotManager.kt`, `MainActivity.kt`):
+  - Added user-initiated `WifiManager.startLocalOnlyHotspot` (`Hotspot` transport tab) displaying generated SSID, passphrase, and band (API 33+ `SoftApConfiguration.BAND_5GHZ` check) when Wi-Fi Direct P2P is unavailable, without consuming mobile data.
 
 ## What's New in v1.5.0
 - **Android-to-Android Connection & Transfer Repair**:

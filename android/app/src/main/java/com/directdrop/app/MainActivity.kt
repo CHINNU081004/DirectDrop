@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tlsReceiverServer: TlsReceiverServer
     private lateinit var lanDiscoveryHelper: LanDiscoveryHelper
     private lateinit var usbTransportManager: UsbTransportManager
+    private lateinit var localHotspotManager: LocalHotspotManager
     private var connectionState: ConnectionState = ConnectionState.IDLE
     private lateinit var browserAdapter: BrowserAdapter
     private lateinit var deviceAdapter: DeviceAdapter
@@ -218,10 +219,14 @@ class MainActivity : AppCompatActivity() {
         val usbControlRow: View = findViewById(R.id.usbControlRow)
         val usbStatusText: TextView = findViewById(R.id.usbStatusText)
         val btnRetryUsb: MaterialButton = findViewById(R.id.btnRetryUsb)
+        val hotspotControlRow: View = findViewById(R.id.hotspotControlRow)
+        val hotspotStatusText: TextView = findViewById(R.id.hotspotStatusText)
+        val btnToggleHotspot: MaterialButton = findViewById(R.id.btnToggleHotspot)
         val btnLearnMore: MaterialButton = findViewById(R.id.btnLearnMore)
         val btnBackFromLearnMore: MaterialButton = findViewById(R.id.btnBackFromLearnMore)
         val learnMoreBodyText: TextView = findViewById(R.id.learnMoreBodyText)
 
+        localHotspotManager = LocalHotspotManager(this)
         var activeTransport = TransportMode.WIFI_DIRECT
         var lanReachability = ReachabilityState.NOT_TESTED
         var currentPeerCaps = PeerCapabilities()
@@ -229,6 +234,7 @@ class MainActivity : AppCompatActivity() {
         transportSelector.setSegments(
             listOf(
                 LiquidSegmentedSelectorView.Segment("p2p", "Wi-Fi Direct"),
+                LiquidSegmentedSelectorView.Segment("hotspot", "Hotspot"),
                 LiquidSegmentedSelectorView.Segment("lan", "LAN"),
                 LiquidSegmentedSelectorView.Segment("usb", "USB Cable")
             ),
@@ -238,7 +244,10 @@ class MainActivity : AppCompatActivity() {
         fun refreshBandTelemetry(band: LiquidBandSelectorView.Band) {
             val cap = BandCapabilityManager.probe(this)
             val report = BandCapabilityManager.compareAndRecommend(cap, currentPeerCaps, activeTransport, band, lanReachability)
-            bandStatusText.text = "${report.recommendationHeadline} • Active: ${report.activeBandLabel}"
+            val ranked = BandCapabilityManager.scoreTransports(cap, currentPeerCaps, lanReachability)
+            val topScore = ranked.firstOrNull { it.available }
+            val routeSuffix = if (topScore != null) " • Best: ${topScore.routeLabel} (No internet)" else ""
+            bandStatusText.text = "${report.recommendationHeadline} • Active: ${report.activeBandLabel}$routeSuffix"
             bandWhyText.text = "Why this option? ${report.recommendationReason}"
             expectedPerfText.text = "Expected performance: ${report.expectedPerformance}"
             compatComparisonText.text = report.rows.joinToString("\n") {
@@ -250,16 +259,48 @@ class MainActivity : AppCompatActivity() {
 
         transportSelector.onSegmentSelected = { _, seg ->
             activeTransport = when (seg.id) {
+                "hotspot" -> TransportMode.LOCAL_HOTSPOT
                 "lan" -> TransportMode.LAN
                 "usb" -> TransportMode.USB_CABLE
                 else -> TransportMode.WIFI_DIRECT
             }
             usbControlRow.visibility = if (activeTransport == TransportMode.USB_CABLE) View.VISIBLE else View.GONE
+            hotspotControlRow.visibility = if (activeTransport == TransportMode.LOCAL_HOTSPOT) View.VISIBLE else View.GONE
             bandSelector.visibility = if (activeTransport == TransportMode.USB_CABLE) View.GONE else View.VISIBLE
             if (activeTransport == TransportMode.USB_CABLE) {
                 usbTransportManager.refreshUsbState()
             }
             refreshBandTelemetry(bandSelector.selectedBand)
+        }
+
+        btnToggleHotspot.setOnClickListener {
+            if (localHotspotManager.state.value is HotspotState.Active) {
+                localHotspotManager.stop()
+                btnToggleHotspot.text = "Start Hotspot"
+            } else {
+                localHotspotManager.start()
+            }
+        }
+        lifecycleScope.launch {
+            localHotspotManager.state.collect { hs ->
+                when (hs) {
+                    is HotspotState.Idle -> {
+                        hotspotStatusText.text = "Local-Only Hotspot idle (no mobile data used)"
+                        btnToggleHotspot.text = "Start Hotspot"
+                    }
+                    is HotspotState.Starting -> hotspotStatusText.text = "Starting local-only hotspot..."
+                    is HotspotState.Active -> {
+                        val bandTag = if (hs.bandMhz >= 5000) "5 GHz" else "2.4 GHz"
+                        hotspotStatusText.text = "Active ($bandTag): SSID=${hs.ssid} • Pass=${hs.passphrase}"
+                        btnToggleHotspot.text = "Stop"
+                        lanDiscoveryHelper.start("${Build.MANUFACTURER} ${Build.MODEL}", 47291)
+                    }
+                    is HotspotState.Failed -> {
+                        hotspotStatusText.text = hs.reason
+                        btnToggleHotspot.text = "Retry"
+                    }
+                }
+            }
         }
 
         btnLearnMore.setOnClickListener {
@@ -632,6 +673,11 @@ class MainActivity : AppCompatActivity() {
                 transferScreenProgress.progress = pct
                 val summary = if (st.error != null) {
                     "Error: ${st.error}"
+                } else if (st.totalBytes > 0L) {
+                    val sentMb = st.bytesTransferred / (1024.0 * 1024.0)
+                    val totMb = st.totalBytes / (1024.0 * 1024.0)
+                    "Verified ${st.verified}/${st.total} • %.1f / %.1f MB • %.2f MB/s • ETA %ds"
+                        .format(sentMb, totMb, st.averageMbps, st.etaSeconds)
                 } else {
                     "Verified ${st.verified}/${st.total} — ${st.currentFile}"
                 }
@@ -698,6 +744,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         tlsReceiverServer.stop()
         lanDiscoveryHelper.stop()
+        localHotspotManager.stop()
         usbTransportManager.closeSession()
         super.onDestroy()
     }

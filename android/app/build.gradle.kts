@@ -10,8 +10,8 @@ android {
         applicationId = "com.directdrop.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.5.1"
+        versionCode = 27
+        versionName = "1.6.0"
     }
 
     buildTypes {

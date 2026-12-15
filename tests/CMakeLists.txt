@@ -8,6 +8,7 @@ add_executable(directdrop_tests
     ../desktop/LiquidSegmentedSelector.hpp
     ../desktop/LiquidBandSelector.hpp
     ../desktop/LiquidSidebar.hpp
+    ../desktop/TlsClient.hpp
     ../desktop/TlsServer.hpp
     ../desktop/TlsServer.cpp
 )

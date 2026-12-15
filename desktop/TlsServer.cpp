@@ -87,6 +87,8 @@ void TlsReceiverServer::incomingConnection(qintptr socketDescriptor) {
         sock->deleteLater();
         return;
     }
+    sock->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    sock->setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 2 * 1024 * 1024);
 
     QSslConfiguration cfg = sock->sslConfiguration();
     cfg.setProtocol(QSsl::TlsV1_3OrLater);

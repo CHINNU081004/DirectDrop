@@ -71,7 +71,27 @@ class DirectDropProtocolAndCapabilityTest {
     fun stateMachines_haveDistinctExplicitStates() {
         assertEquals(12, ConnectionState.entries.size)
         assertEquals(13, UsbState.entries.size)
-        assertEquals(3, TransportMode.entries.size)
+        assertEquals(4, TransportMode.entries.size)
         assertEquals(3, LiquidBandSelectorView.Band.entries.size)
+    }
+
+    @Test
+    fun transportScoring_prefersDirect5GHzAndFallsBackCleanly() {
+        val local = LocalBandCapabilities(
+            apiLevel = 35,
+            cpuArch = "arm64-v8a",
+            wifi = WifiBandCapabilities(CapState.SUPPORTED, CapState.SUPPORTED),
+            wifiDirect = WifiDirectCapabilities(CapState.SUPPORTED, CapState.SUPPORTED, CapState.SUPPORTED),
+            lan = LanCapabilities(CapState.SUPPORTED, 2412, 72, listOf("192.168.1.25")),
+            usbHostSupported = true,
+            usbAccessorySupported = true
+        )
+        val peer = PeerCapabilities(known = true, wifi = WifiBandCapabilities(CapState.SUPPORTED, CapState.SUPPORTED), wifiDirectAvailable = CapState.SUPPORTED, lanAvailable = CapState.SUPPORTED)
+        val ranked = BandCapabilityManager.scoreTransports(local, peer, ReachabilityState.REACHABLE, recentLanMbps = 2.5, p2pFailures = 0)
+        assertEquals(TransportMode.WIFI_DIRECT, ranked.first().transport)
+        assertTrue(ranked.first().isDirectRoute)
+
+        val fallback = BandCapabilityManager.scoreTransports(local, peer, ReachabilityState.REACHABLE, recentLanMbps = 35.0, p2pFailures = 2)
+        assertEquals(TransportMode.LAN, fallback.first().transport)
     }
 }
