@@ -66,4 +66,12 @@ class DirectDropProtocolAndCapabilityTest {
         assertTrue(usbReport.recommendationHeadline.contains("USB-C Cable Transfer"))
         assertNotEquals(TransportMode.WIFI_DIRECT.label, usbReport.recommendationHeadline)
     }
+
+    @Test
+    fun stateMachines_haveDistinctExplicitStates() {
+        assertEquals(12, ConnectionState.entries.size)
+        assertEquals(13, UsbState.entries.size)
+        assertEquals(3, TransportMode.entries.size)
+        assertEquals(3, LiquidBandSelectorView.Band.entries.size)
+    }
 }

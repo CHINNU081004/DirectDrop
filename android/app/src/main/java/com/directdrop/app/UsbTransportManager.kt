@@ -305,46 +305,87 @@ class UsbTransportManager(
             closeSession(UsbState.FAILED, "USB pairing rejected.")
             return
         }
-        // Receive loop mirrors TlsReceiverServer over encrypted USB frames
-        while (true) {
-            val (type, payload) = session.readEncryptedFrame()
-            if (type == Protocol.MSG_HELLO) {
-                session.sendEncryptedFrame(Protocol.MSG_HELLO_ACK, JSONObject().put("ok", true).toString().toByteArray())
-            } else if (type == Protocol.MSG_MANIFEST) {
-                session.sendEncryptedFrame(Protocol.MSG_MANIFEST_ACK, JSONObject().put("ok", true).toString().toByteArray())
-            } else if (type == Protocol.MSG_FILE_START) {
-                val meta = JSONObject(String(payload))
-                val name = meta.optString("relativePath", "usb_file").substringAfterLast('/')
-                val expectedSha = meta.optString("sha256", "")
-                val dest = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "DirectDrop/$name")
-                dest.parentFile?.mkdirs()
-                val tmp = java.io.File(dest.parentFile, ".${dest.name}.part")
-                session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("offset", 0L).toString().toByteArray())
-                val md = MessageDigest.getInstance("SHA-256")
-                FileOutputStream(tmp).use { fos ->
-                    while (true) {
-                        val (ft, fp) = session.readEncryptedFrame()
-                        if (ft == Protocol.MSG_FILE_CHUNK && fp.size > 8) {
-                            fos.write(fp, 8, fp.size - 8)
-                            md.update(fp, 8, fp.size - 8)
-                        } else if (ft == Protocol.MSG_FILE_END) {
-                            break
+        var verified = 0
+        var totalFiles = 0
+        val startNs = System.nanoTime()
+        var totalBytesRecv = 0L
+        var activePart: java.io.File? = null
+        try {
+            while (true) {
+                val (type, payload) = session.readEncryptedFrame()
+                if (type == Protocol.MSG_HELLO) {
+                    session.sendEncryptedFrame(Protocol.MSG_HELLO_ACK, JSONObject().put("ok", true).toString().toByteArray())
+                } else if (type == Protocol.MSG_MANIFEST) {
+                    totalFiles = JSONObject(String(payload)).optJSONArray("files")?.length() ?: 0
+                    session.sendEncryptedFrame(Protocol.MSG_MANIFEST_ACK, JSONObject().put("ok", true).toString().toByteArray())
+                } else if (type == Protocol.MSG_FILE_START) {
+                    val meta = JSONObject(String(payload))
+                    val rawRel = meta.optString("relativePath", "usb_file").replace('\\', '/').trimStart('/')
+                    if (rawRel.isEmpty() || rawRel.contains("..") || rawRel.contains('\u0000')) {
+                        session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("ok", false).put("error", "Invalid path").toString().toByteArray())
+                        continue
+                    }
+                    val expectedSize = meta.optLong("size", -1L)
+                    val expectedSha = meta.optString("sha256", "")
+                    val rootDir = java.io.File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "DirectDrop").apply { mkdirs() }
+                    val dest = java.io.File(rootDir, rawRel).canonicalFile
+                    if (!dest.path.startsWith(rootDir.canonicalPath + java.io.File.separator) || expectedSize < 0L || rootDir.usableSpace < expectedSize + 1024L * 1024L) {
+                        session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("ok", false).put("error", "Path or storage rejected").toString().toByteArray())
+                        continue
+                    }
+                    dest.parentFile?.mkdirs()
+                    val tmp = java.io.File(dest.parentFile, ".${dest.name}.part")
+                    activePart = tmp
+                    session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("offset", 0L).toString().toByteArray())
+                    val md = MessageDigest.getInstance("SHA-256")
+                    var received = 0L
+                    FileOutputStream(tmp).use { fos ->
+                        while (true) {
+                            val (ft, fp) = session.readEncryptedFrame()
+                            if (ft == Protocol.MSG_FILE_CHUNK && fp.size > 8) {
+                                val dataLen = fp.size - 8
+                                fos.write(fp, 8, dataLen)
+                                md.update(fp, 8, dataLen)
+                                received += dataLen
+                                totalBytesRecv += dataLen
+                                val mbps = (totalBytesRecv / (1024.0 * 1024.0)) / maxOf(0.05, (System.nanoTime() - startNs) / 1_000_000_000.0)
+                                onProgress(verified, totalFiles, dest.name, mbps)
+                            } else if (ft == Protocol.MSG_FILE_END) {
+                                break
+                            }
                         }
                     }
+                    val actualSha = md.digest().joinToString("") { "%02x".format(it) }
+                    val ok = (received == expectedSize) && (expectedSha.isEmpty() || actualSha.equals(expectedSha, ignoreCase = true))
+                    if (ok) {
+                        var finalDest = dest
+                        var idx = 1
+                        while (finalDest.exists()) {
+                            val ext = if (dest.extension.isNotEmpty()) ".${dest.extension}" else ""
+                            finalDest = java.io.File(dest.parentFile, "${dest.nameWithoutExtension} ($idx)$ext")
+                            idx++
+                        }
+                        if (!tmp.renameTo(finalDest)) {
+                            tmp.copyTo(finalDest, overwrite = true)
+                            tmp.delete()
+                        }
+                        activePart = null
+                        verified++
+                        session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("ok", true).toString().toByteArray())
+                        onProgress(verified, totalFiles, finalDest.name, 0.0)
+                    } else {
+                        tmp.delete()
+                        activePart = null
+                        session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("ok", false).toString().toByteArray())
+                    }
+                } else if (type == Protocol.MSG_JOB_COMPLETE) {
+                    updateState(UsbState.COMPLETED, "USB transfer verified ($verified/$totalFiles) and saved.")
+                    break
                 }
-                val actualSha = md.digest().joinToString("") { "%02x".format(it) }
-                val ok = expectedSha.isEmpty() || actualSha.equals(expectedSha, ignoreCase = true)
-                if (ok) {
-                    tmp.renameTo(dest)
-                    session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("ok", true).toString().toByteArray())
-                } else {
-                    tmp.delete()
-                    session.sendEncryptedFrame(Protocol.MSG_FILE_ACK, JSONObject().put("ok", false).toString().toByteArray())
-                }
-            } else if (type == Protocol.MSG_JOB_COMPLETE) {
-                updateState(UsbState.COMPLETED, "USB transfer verified and saved.")
-                break
             }
+        } catch (e: Exception) {
+            activePart?.delete()
+            throw e
         }
     }
 
